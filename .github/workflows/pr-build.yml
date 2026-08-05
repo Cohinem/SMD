@@ -1,0 +1,57 @@
+name: Pull Request Build
+
+on:
+  pull_request:
+    branches:
+      - '**'
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: Windows amd64
+            goos: windows
+            goarch: amd64
+            asset: smd-windows-amd64.exe
+
+          - name: Linux amd64
+            goos: linux
+            goarch: amd64
+            asset: smd-linux-amd64
+
+          - name: Linux arm64
+            goos: linux
+            goarch: arm64
+            asset: smd-linux-arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go build \
+            -trimpath \
+            -ldflags "-s -w -X main.version=pr-${{ github.event.pull_request.number }}" \
+            -o "${{ matrix.asset }}" \
+            .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          retention-days: 7

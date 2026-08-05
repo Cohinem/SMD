@@ -1,0 +1,8 @@
+/dist/
+/Downloads/
+/*.zip
+/*.manifest
+/*.lua
+/*.vdf
+/*.exe
+/smd
