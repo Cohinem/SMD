@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -84,6 +85,47 @@ func TestFetchChunkSweepsToLiveHost(t *testing.T) {
 
 // TestFetchChunkAuthRefusal verifies HTTP 403 is reported as an auth problem
 // instead of being retried across hosts.
+func TestFetchChunkRoundRobinDistribution(t *testing.T) {
+	blob := []byte("round-robin-chunk")
+	sha := sha1Hex(blob)
+	var counts [3]atomic.Int64
+	servers := make([]*httptest.Server, 0, len(counts))
+	for i := range counts {
+		index := i
+		servers = append(servers, httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/chunk/"+sha) {
+				counts[index].Add(1)
+				w.Write(blob)
+				return
+			}
+			http.NotFound(w, r)
+		})))
+		defer servers[i].Close()
+	}
+
+	bases := make([]string, 0, len(servers))
+	for _, server := range servers {
+		bases = append(bases, server.URL)
+	}
+	c, err := newCDNClient(bases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	for i := 0; i < 30; i++ {
+		if _, err := c.fetchChunk(ctx, 570, sha, uint32(len(blob))); err != nil {
+			t.Fatalf("fetchChunk %d: %v", i, err)
+		}
+	}
+	for i, count := range counts {
+		if got := count.Load(); got != 10 {
+			t.Errorf("server %d handled %d requests, want 10", i, got)
+		}
+	}
+}
+
 func TestFetchChunkAuthRefusal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)

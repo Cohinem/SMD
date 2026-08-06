@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -117,6 +118,11 @@ type cdnClient struct {
 	mu     sync.Mutex
 	hosts  []*cdnHost
 	client *http.Client
+
+	// nextHost spreads independent chunk requests across all healthy CDN
+	// servers instead of sending every request to the first configured host.
+	// This is atomic because chunks are fetched concurrently by the worker pool.
+	nextHost atomic.Uint64
 }
 
 type cdnHost struct {
@@ -218,6 +224,19 @@ func (c *cdnClient) healthyHosts() []*cdnHost {
 	if len(out) == 0 {
 		out = append(out, c.hosts...)
 		sort.SliceStable(out, func(i, j int) bool { return out[i].failUntil.Before(out[j].failUntil) })
+	}
+
+	// Rotate the sweep start for every request. With N healthy hosts, request
+	// i starts at host i mod N, while still sweeping the remaining hosts when
+	// the preferred one fails. This both balances load and preserves failover.
+	if len(out) > 1 {
+		start := int(c.nextHost.Add(1)-1) % len(out)
+		if start != 0 {
+			rotated := make([]*cdnHost, 0, len(out))
+			rotated = append(rotated, out[start:]...)
+			rotated = append(rotated, out[:start]...)
+			out = rotated
+		}
 	}
 	return out
 }
